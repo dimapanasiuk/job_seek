@@ -12,7 +12,13 @@ from app.config import Settings, get_settings
 from app.exceptions import NotFoundError, UpstreamUnavailableError
 from app.providers import JobSource, arbeitnow, jobicy
 from app.repositories import jobs as jobs_repo
-from app.schemas.jobs import JobResponse, JobsListParams, JobsListResponse, SyncResponse
+from app.schemas.jobs import (
+    JobResponse,
+    JobsListParams,
+    JobsListResponse,
+    SyncResponse,
+)
+from app.schemas.normalized_job import NormalizedJob
 
 logger = logging.getLogger(__name__)
 
@@ -56,14 +62,14 @@ def _provider_fetches(
 async def _collect_from_providers(
     settings: Settings,
     client: AsyncHttpClient,
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
+) -> tuple[list[NormalizedJob], dict[str, int]]:
     fetches = _provider_fetches(settings, client)
     results = await asyncio.gather(
         *(coro for _, coro in fetches),
         return_exceptions=True,
     )
 
-    fetched: list[dict[str, Any]] = []
+    fetched: list[NormalizedJob] = []
     by_source: dict[str, int] = {}
     errors: list[str] = []
 

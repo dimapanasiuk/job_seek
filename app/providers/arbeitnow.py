@@ -4,46 +4,79 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from app.clients import AsyncHttpClient
+from app.normalize import normalize_employer_name, normalize_remote_type
 from app.providers.source import JobSource
+from app.schemas.normalized_job import JobLocation, NormalizedJob
 
 SOURCE = JobSource.ARBEITNOW
 
 
-def _as_str_list(value: object) -> list[str]:
+def _as_str_list(value: object) -> list[str] | None:
     if not isinstance(value, list):
-        return []
-    return [str(item) for item in cast("list[object]", value)]
-
-
-def _created_at_iso(value: object) -> str | None:
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, tz=UTC).isoformat()
-    if value is None:
         return None
-    return str(value)
+    items = [str(item) for item in cast("list[object]", value) if item is not None]
+    return items or None
 
 
-def _job_id(raw: dict[str, Any]) -> str:
-    slug = str(raw.get("slug") or "")
-    return f"{SOURCE}:{slug or raw.get('url')}"
+def _published_at(value: object) -> datetime | None:
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=UTC)
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
+    return None
 
 
-def _normalize_job(raw: dict[str, Any], *, fetched_at: str) -> dict[str, Any]:
-    """Map an Arbeitnow payload item to our local job shape."""
-    return {
-        "id": _job_id(raw),
-        "source": SOURCE,
-        "title": raw.get("title"),
-        "company_name": raw.get("company_name"),
-        "location": raw.get("location"),
-        "remote": bool(raw.get("remote")),
-        "url": raw.get("url"),
-        "description": raw.get("description"),
-        "tags": _as_str_list(raw.get("tags")),
-        "job_types": _as_str_list(raw.get("job_types")),
-        "created_at": _created_at_iso(raw.get("created_at")),
-        "fetched_at": fetched_at,
-    }
+def _external_id(raw: dict[str, Any]) -> str | None:
+    slug = raw.get("slug")
+    if slug is not None and str(slug).strip():
+        return str(slug).strip()
+    url = raw.get("url")
+    if url is not None and str(url).strip():
+        return str(url).strip()
+    return None
+
+
+def _normalize_job(
+    raw: dict[str, Any], *, fetched_at: datetime
+) -> NormalizedJob | None:
+    """Map an Arbeitnow payload item to NormalizedJob."""
+    external_id = _external_id(raw)
+    title = raw.get("title")
+    if external_id is None or title is None or not str(title).strip():
+        return None
+
+    warnings: list[str] = []
+    remote_type, remote_warning = normalize_remote_type(raw.get("remote"))
+    if remote_warning:
+        warnings.append(remote_warning)
+
+    location_raw = raw.get("location")
+    location: JobLocation | None = None
+    if location_raw is not None and str(location_raw).strip():
+        location = JobLocation(city=str(location_raw).strip())
+        warnings.append("arbeitnow location has no ISO country; stored as city")
+
+    job_url = str(raw["url"]).strip() if raw.get("url") else None
+    description = raw.get("description")
+    description_full = str(description) if description is not None else None
+
+    return NormalizedJob(
+        source=SOURCE,
+        external_id=external_id,
+        title=str(title).strip(),
+        job_url=job_url,
+        employer_name=normalize_employer_name(raw.get("company_name")),
+        location=location,
+        remote_type=remote_type,
+        employment_type=_as_str_list(raw.get("job_types")),
+        tags=_as_str_list(raw.get("tags")),
+        description_full=description_full,
+        published_at=_published_at(raw.get("created_at")),
+        fetched_at=fetched_at,
+        warnings=warnings,
+    )
 
 
 def _dict_list(value: object) -> list[dict[str, Any]]:
@@ -77,13 +110,13 @@ async def fetch_jobs(
     client: AsyncHttpClient,
     base_url: str,
     max_pages: int,
-) -> list[dict[str, Any]]:
+) -> list[NormalizedJob]:
     """Fetch and normalize jobs from Arbeitnow across ``1..max_pages``."""
     if max_pages < 1:
         return []
 
-    fetched_at = datetime.now(tz=UTC).isoformat()
-    jobs: list[dict[str, Any]] = []
+    fetched_at = datetime.now(tz=UTC)
+    jobs: list[NormalizedJob] = []
 
     for page in range(1, max_pages + 1):
         payload = await _fetch_page(client, base_url=base_url, page=page)
@@ -92,7 +125,10 @@ async def fetch_jobs(
         if not page_jobs:
             break
 
-        jobs.extend(_normalize_job(item, fetched_at=fetched_at) for item in page_jobs)
+        for item in page_jobs:
+            normalized = _normalize_job(item, fetched_at=fetched_at)
+            if normalized is not None:
+                jobs.append(normalized)
         if not _has_next_page(payload):
             break
 

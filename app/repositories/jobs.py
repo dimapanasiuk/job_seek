@@ -1,9 +1,9 @@
 """PostgreSQL persistence for synced jobs."""
 
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, String, cast, func, or_, select
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -11,63 +11,12 @@ from sqlalchemy.sql import Select
 from sqlalchemy.types import Text
 
 from app.models.job import Job
-from app.schemas.jobs import JobOut, JobsListParams
+from app.schemas.jobs import JobsListParams
+from app.schemas.normalized_job import NormalizedJob, RemoteType
 
 
-def _ensure_aware(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value
-
-
-def _parse_datetime(value: object) -> datetime | None:
-    if isinstance(value, datetime):
-        return _ensure_aware(value)
-    if not isinstance(value, str) or not value.strip():
-        return None
-    normalized = value.strip().replace("Z", "+00:00")
-    try:
-        return _ensure_aware(datetime.fromisoformat(normalized))
-    except ValueError:
-        return None
-
-
-def _as_str(value: object, default: str = "") -> str:
-    if value is None:
-        return default
-    return str(value)
-
-
-def _as_str_list(value: object) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    items = cast("list[object]", value)
-    return [str(item) for item in items]
-
-
-def _job_row_values(job: dict[str, Any], *, now: datetime) -> dict[str, Any] | None:
-    job_id = job.get("id")
-    if not job_id:
-        return None
-    return {
-        "id": str(job_id),
-        "source": _as_str(job.get("source")),
-        "title": _as_str(job.get("title")),
-        "company_name": _as_str(job.get("company_name")),
-        "location": _as_str(job.get("location")),
-        "remote": bool(job.get("remote")),
-        "url": _as_str(job.get("url")),
-        "description": _as_str(job.get("description")),
-        "tags": _as_str_list(job.get("tags")),
-        "job_types": _as_str_list(job.get("job_types")),
-        "created_at": _parse_datetime(job.get("created_at")),
-        "fetched_at": _parse_datetime(job.get("fetched_at")),
-        "updated_at": now,
-    }
-
-
-def _to_job_out(row: Job) -> JobOut:
-    return JobOut.model_validate(row.to_dict())
+def _to_normalized(row: Job) -> NormalizedJob:
+    return NormalizedJob.model_validate(row.to_dict())
 
 
 def count_jobs(session: Session) -> int:
@@ -83,6 +32,18 @@ def max_updated_at(session: Session) -> str | None:
     return value.isoformat()
 
 
+def _row_from_job(job: NormalizedJob, *, now: datetime) -> dict[str, Any] | None:
+    if not job.external_id or not job.title:
+        return None
+    row = job.model_dump(mode="python")
+    if row.get("remote_type") is not None:
+        row["remote_type"] = str(row["remote_type"])
+    if row.get("grade") is not None:
+        row["grade"] = str(row["grade"])
+    row["updated_at"] = now
+    return row
+
+
 def _dedupe_rows_by_id(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Keep the last row for each job id (stable against ON CONFLICT duplicates)."""
     by_id: dict[str, dict[str, Any]] = {}
@@ -91,21 +52,42 @@ def _dedupe_rows_by_id(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return list(by_id.values())
 
 
+_UPSERT_COLUMNS = (
+    "source",
+    "external_id",
+    "title",
+    "job_url",
+    "apply_url",
+    "employer_name",
+    "employer_url",
+    "employer_logo",
+    "location",
+    "remote_type",
+    "remote_regions",
+    "category",
+    "grade",
+    "employment_type",
+    "industry",
+    "tags",
+    "salary_min",
+    "salary_max",
+    "salary_currency",
+    "salary_period",
+    "description_full",
+    "description_short",
+    "published_at",
+    "source_updated_at",
+    "fetched_at",
+    "extra",
+    "warnings",
+    "updated_at",
+)
+
+
 def _upsert_chunk(session: Session, rows: list[dict[str, Any]]) -> None:
     stmt = insert(Job).values(rows)
     update_cols: dict[str, ColumnElement[Any]] = {
-        "source": stmt.excluded.source,
-        "title": stmt.excluded.title,
-        "company_name": stmt.excluded.company_name,
-        "location": stmt.excluded.location,
-        "remote": stmt.excluded.remote,
-        "url": stmt.excluded.url,
-        "description": stmt.excluded.description,
-        "tags": stmt.excluded.tags,
-        "job_types": stmt.excluded.job_types,
-        "created_at": stmt.excluded.created_at,
-        "fetched_at": stmt.excluded.fetched_at,
-        "updated_at": stmt.excluded.updated_at,
+        column: getattr(stmt.excluded, column) for column in _UPSERT_COLUMNS
     }
     session.execute(stmt.on_conflict_do_update(index_elements=["id"], set_=update_cols))
     session.commit()
@@ -113,7 +95,7 @@ def _upsert_chunk(session: Session, rows: list[dict[str, Any]]) -> None:
 
 def upsert_jobs(
     session: Session,
-    incoming: list[dict[str, Any]],
+    incoming: list[NormalizedJob],
     *,
     chunk_size: int = 100,
 ) -> dict[str, Any]:
@@ -123,7 +105,7 @@ def upsert_jobs(
         [
             values
             for job in incoming
-            if (values := _job_row_values(job, now=now)) is not None
+            if (values := _row_from_job(job, now=now)) is not None
         ]
     )
     size = max(1, chunk_size)
@@ -141,13 +123,17 @@ def _filter_clauses(params: JobsListParams) -> list[ColumnElement[bool]]:
 
     if params.q is not None:
         pattern = f"%{params.q}%"
-        clauses.append(or_(Job.title.ilike(pattern), Job.company_name.ilike(pattern)))
+        clauses.append(or_(Job.title.ilike(pattern), Job.employer_name.ilike(pattern)))
 
     if params.location is not None:
-        clauses.append(Job.location.ilike(f"%{params.location}%"))
+        pattern = f"%{params.location}%"
+        clauses.append(cast(Job.location, String).ilike(pattern))
 
     if params.remote is not None:
-        clauses.append(Job.remote.is_(params.remote))
+        if params.remote:
+            clauses.append(Job.remote_type == RemoteType.REMOTE.value)
+        else:
+            clauses.append(Job.remote_type == RemoteType.ONSITE.value)
 
     if params.tag is not None:
         tag_pattern = f"%{params.tag}%"
@@ -189,13 +175,13 @@ def list_jobs(
     return {
         "updated_at": max_updated_at(session),
         "total": total,
-        "jobs": [_to_job_out(row) for row in page_rows],
+        "jobs": [_to_normalized(row) for row in page_rows],
     }
 
 
-def get_job(session: Session, job_id: str) -> JobOut | None:
+def get_job(session: Session, job_id: str) -> NormalizedJob | None:
     """Return one job by id, or None if missing."""
     row = session.get(Job, job_id)
     if row is None:
         return None
-    return _to_job_out(row)
+    return _to_normalized(row)
