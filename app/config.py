@@ -30,6 +30,12 @@ class Settings(BaseSettings):
     jobicy_base_url: str = "https://jobicy.com/api/jobs"
     jobicy_max_pages: int = 5
     jobicy_count: int = 200
+    http_timeout_connect: float = 5.0
+    http_timeout_read: float = 30.0
+    http_timeout_total: float = 35.0
+    http_max_retries: int = 3
+    http_max_concurrency: int = 4
+    upsert_chunk_size: int = 100
     database_url: str = "postgresql+psycopg://jobseek:jobseek@localhost:5432/jobseek"
 
 

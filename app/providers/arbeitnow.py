@@ -3,9 +3,10 @@
 from datetime import UTC, datetime
 from typing import Any, cast
 
-import httpx
+from app.clients import AsyncHttpClient
+from app.providers.source import JobSource
 
-SOURCE = "arbeitnow"
+SOURCE = JobSource.ARBEITNOW
 
 
 def _as_str_list(value: object) -> list[str]:
@@ -62,23 +63,20 @@ def _has_next_page(payload: dict[str, Any]) -> bool:
     return bool(cast("dict[str, object]", links).get("next"))
 
 
-def _fetch_page(
-    client: httpx.Client,
+async def _fetch_page(
+    client: AsyncHttpClient,
     *,
     base_url: str,
     page: int,
-) -> dict[str, Any] | None:
-    response = client.get(base_url, params={"page": page})
-    response.raise_for_status()
-    payload = cast("object", response.json())
-    return cast("dict[str, Any]", payload) if isinstance(payload, dict) else None
+) -> dict[str, Any]:
+    return await client.get_json(base_url, params={"page": page})
 
 
-def fetch_jobs(
+async def fetch_jobs(
     *,
+    client: AsyncHttpClient,
     base_url: str,
     max_pages: int,
-    timeout: float = 30.0,
 ) -> list[dict[str, Any]]:
     """Fetch and normalize jobs from Arbeitnow across ``1..max_pages``."""
     if max_pages < 1:
@@ -87,20 +85,15 @@ def fetch_jobs(
     fetched_at = datetime.now(tz=UTC).isoformat()
     jobs: list[dict[str, Any]] = []
 
-    with httpx.Client(timeout=timeout) as client:
-        for page in range(1, max_pages + 1):
-            payload = _fetch_page(client, base_url=base_url, page=page)
-            if payload is None:
-                break
+    for page in range(1, max_pages + 1):
+        payload = await _fetch_page(client, base_url=base_url, page=page)
 
-            page_jobs = _dict_list(payload.get("data"))
-            if not page_jobs:
-                break
+        page_jobs = _dict_list(payload.get("data"))
+        if not page_jobs:
+            break
 
-            jobs.extend(
-                _normalize_job(item, fetched_at=fetched_at) for item in page_jobs
-            )
-            if not _has_next_page(payload):
-                break
+        jobs.extend(_normalize_job(item, fetched_at=fetched_at) for item in page_jobs)
+        if not _has_next_page(payload):
+            break
 
     return jobs

@@ -13,9 +13,9 @@ router = APIRouter(tags=["jobs"])
 
 
 @router.post("/jobs/sync", response_model=SyncResponse)
-def sync_jobs(session: Annotated[Session, Depends(get_db)]) -> SyncResponse:
+async def sync_jobs(session: Annotated[Session, Depends(get_db)]) -> SyncResponse:
     """Fetch jobs from all providers and upsert them into PostgreSQL."""
-    return jobs_service.sync_jobs(session)
+    return await jobs_service.sync_jobs(session)
 
 
 @router.get("/jobs", response_model=JobsListResponse)

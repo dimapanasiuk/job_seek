@@ -3,9 +3,10 @@
 from datetime import UTC, datetime
 from typing import Any, cast
 
-import httpx
+from app.clients import AsyncHttpClient
+from app.providers.source import JobSource
 
-SOURCE = "jobicy"
+SOURCE = JobSource.JOBICY
 
 
 def _as_str_list(value: object) -> list[str]:
@@ -59,28 +60,25 @@ def _dict_list(value: object) -> list[dict[str, Any]]:
     ]
 
 
-def _fetch_page(
-    client: httpx.Client,
+async def _fetch_page(
+    client: AsyncHttpClient,
     *,
     base_url: str,
     count: int,
     cursor: str | None,
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     params: dict[str, str | int] = {"count": count}
     if cursor:
         params["cursor"] = cursor
-    response = client.get(base_url, params=params)
-    response.raise_for_status()
-    payload = cast("object", response.json())
-    return cast("dict[str, Any]", payload) if isinstance(payload, dict) else None
+    return await client.get_json(base_url, params=params)
 
 
-def fetch_jobs(
+async def fetch_jobs(
     *,
+    client: AsyncHttpClient,
     base_url: str,
     max_pages: int,
     count: int = 200,
-    timeout: float = 30.0,
 ) -> list[dict[str, Any]]:
     """Fetch and normalize jobs from Jobicy across up to ``max_pages``."""
     if max_pages < 1:
@@ -90,29 +88,24 @@ def fetch_jobs(
     jobs: list[dict[str, Any]] = []
     cursor: str | None = None
 
-    with httpx.Client(timeout=timeout) as client:
-        for _ in range(max_pages):
-            payload = _fetch_page(
-                client,
-                base_url=base_url,
-                count=count,
-                cursor=cursor,
-            )
-            if payload is None:
-                break
+    for _ in range(max_pages):
+        payload = await _fetch_page(
+            client,
+            base_url=base_url,
+            count=count,
+            cursor=cursor,
+        )
 
-            page_jobs = _dict_list(payload.get("jobs"))
-            if not page_jobs:
-                break
+        page_jobs = _dict_list(payload.get("jobs"))
+        if not page_jobs:
+            break
 
-            jobs.extend(
-                _normalize_job(item, fetched_at=fetched_at) for item in page_jobs
-            )
+        jobs.extend(_normalize_job(item, fetched_at=fetched_at) for item in page_jobs)
 
-            next_cursor = payload.get("nextCursor")
-            has_more = bool(payload.get("hasMore"))
-            if not has_more or not isinstance(next_cursor, str) or not next_cursor:
-                break
-            cursor = next_cursor
+        next_cursor = payload.get("nextCursor")
+        has_more = bool(payload.get("hasMore"))
+        if not has_more or not isinstance(next_cursor, str) or not next_cursor:
+            break
+        cursor = next_cursor
 
     return jobs

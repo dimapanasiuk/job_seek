@@ -83,34 +83,52 @@ def max_updated_at(session: Session) -> str | None:
     return value.isoformat()
 
 
-def upsert_jobs(session: Session, incoming: list[dict[str, Any]]) -> dict[str, Any]:
-    """Merge incoming jobs by id and return sync metadata."""
+def _dedupe_rows_by_id(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep the last row for each job id (stable against ON CONFLICT duplicates)."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        by_id[str(row["id"])] = row
+    return list(by_id.values())
+
+
+def _upsert_chunk(session: Session, rows: list[dict[str, Any]]) -> None:
+    stmt = insert(Job).values(rows)
+    update_cols: dict[str, ColumnElement[Any]] = {
+        "source": stmt.excluded.source,
+        "title": stmt.excluded.title,
+        "company_name": stmt.excluded.company_name,
+        "location": stmt.excluded.location,
+        "remote": stmt.excluded.remote,
+        "url": stmt.excluded.url,
+        "description": stmt.excluded.description,
+        "tags": stmt.excluded.tags,
+        "job_types": stmt.excluded.job_types,
+        "created_at": stmt.excluded.created_at,
+        "fetched_at": stmt.excluded.fetched_at,
+        "updated_at": stmt.excluded.updated_at,
+    }
+    session.execute(stmt.on_conflict_do_update(index_elements=["id"], set_=update_cols))
+    session.commit()
+
+
+def upsert_jobs(
+    session: Session,
+    incoming: list[dict[str, Any]],
+    *,
+    chunk_size: int = 100,
+) -> dict[str, Any]:
+    """Merge incoming jobs by id in chunks and return sync metadata."""
     now = datetime.now(tz=UTC)
-    rows = [
-        values
-        for job in incoming
-        if (values := _job_row_values(job, now=now)) is not None
-    ]
-    if rows:
-        stmt = insert(Job).values(rows)
-        update_cols: dict[str, ColumnElement[Any]] = {
-            "source": stmt.excluded.source,
-            "title": stmt.excluded.title,
-            "company_name": stmt.excluded.company_name,
-            "location": stmt.excluded.location,
-            "remote": stmt.excluded.remote,
-            "url": stmt.excluded.url,
-            "description": stmt.excluded.description,
-            "tags": stmt.excluded.tags,
-            "job_types": stmt.excluded.job_types,
-            "created_at": stmt.excluded.created_at,
-            "fetched_at": stmt.excluded.fetched_at,
-            "updated_at": stmt.excluded.updated_at,
-        }
-        session.execute(
-            stmt.on_conflict_do_update(index_elements=["id"], set_=update_cols)
-        )
-        session.commit()
+    rows = _dedupe_rows_by_id(
+        [
+            values
+            for job in incoming
+            if (values := _job_row_values(job, now=now)) is not None
+        ]
+    )
+    size = max(1, chunk_size)
+    for start in range(0, len(rows), size):
+        _upsert_chunk(session, rows[start : start + size])
 
     return {
         "updated_at": max_updated_at(session) or now.isoformat(),
