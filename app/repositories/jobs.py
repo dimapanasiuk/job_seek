@@ -11,6 +11,9 @@ from sqlalchemy.sql import Select
 from sqlalchemy.types import Text
 
 from app.models.job import Job
+from app.normalize import normalize_employer_name
+from app.repositories.employers import get_or_create_employer
+from app.repositories.locations import get_or_create_location
 from app.schemas.jobs import JobsListParams
 from app.schemas.normalized_job import NormalizedJob, RemoteType
 
@@ -32,14 +35,52 @@ def max_updated_at(session: Session) -> str | None:
     return value.isoformat()
 
 
-def _row_from_job(job: NormalizedJob, *, now: datetime) -> dict[str, Any] | None:
+def _row_from_job(
+    session: Session,
+    job: NormalizedJob,
+    *,
+    now: datetime,
+    employer_cache: dict[str, int | None],
+    location_cache: dict[tuple[str, str, str], int | None],
+) -> dict[str, Any] | None:
     if not job.external_id or not job.title:
         return None
+
+    _, employer_key = normalize_employer_name(job.employer_name)
+    if employer_key is not None and employer_key in employer_cache:
+        employer_id = employer_cache[employer_key]
+    else:
+        employer_id = get_or_create_employer(
+            session,
+            name=job.employer_name,
+            url=job.employer_url,
+        )
+        if employer_key is not None:
+            employer_cache[employer_key] = employer_id
+
+    loc = job.location
+    location_key = (
+        (loc.country or "").strip() if loc else "",
+        (loc.region or "").strip() if loc else "",
+        (loc.city or "").strip() if loc else "",
+    )
+    if location_key in location_cache:
+        location_id = location_cache[location_key]
+    else:
+        location_id = get_or_create_location(session, loc)
+        if any(location_key):
+            location_cache[location_key] = location_id
+
     row = job.model_dump(mode="python")
     if row.get("remote_type") is not None:
         row["remote_type"] = str(row["remote_type"])
     if row.get("grade") is not None:
         row["grade"] = str(row["grade"])
+    row["employer_id"] = employer_id
+    row["location_id"] = location_id
+    row["first_seen_at"] = now
+    row["last_refreshed_at"] = now
+    row["raw_ref"] = None
     row["updated_at"] = now
     return row
 
@@ -58,9 +99,11 @@ _UPSERT_COLUMNS = (
     "title",
     "job_url",
     "apply_url",
+    "employer_id",
     "employer_name",
     "employer_url",
     "employer_logo",
+    "location_id",
     "location",
     "remote_type",
     "remote_regions",
@@ -78,6 +121,8 @@ _UPSERT_COLUMNS = (
     "published_at",
     "source_updated_at",
     "fetched_at",
+    "last_refreshed_at",
+    "raw_ref",
     "extra",
     "warnings",
     "updated_at",
@@ -89,6 +134,7 @@ def _upsert_chunk(session: Session, rows: list[dict[str, Any]]) -> None:
     update_cols: dict[str, ColumnElement[Any]] = {
         column: getattr(stmt.excluded, column) for column in _UPSERT_COLUMNS
     }
+    # first_seen_at is insert-only — never overwrite on conflict.
     session.execute(stmt.on_conflict_do_update(index_elements=["id"], set_=update_cols))
     session.commit()
 
@@ -101,11 +147,22 @@ def upsert_jobs(
 ) -> dict[str, Any]:
     """Merge incoming jobs by id in chunks and return sync metadata."""
     now = datetime.now(tz=UTC)
+    employer_cache: dict[str, int | None] = {}
+    location_cache: dict[tuple[str, str, str], int | None] = {}
     rows = _dedupe_rows_by_id(
         [
             values
             for job in incoming
-            if (values := _row_from_job(job, now=now)) is not None
+            if (
+                values := _row_from_job(
+                    session,
+                    job,
+                    now=now,
+                    employer_cache=employer_cache,
+                    location_cache=location_cache,
+                )
+            )
+            is not None
         ]
     )
     size = max(1, chunk_size)

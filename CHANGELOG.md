@@ -4,6 +4,11 @@
 
 ### 2026-12-02
 
+- Шаг 2 БД: таблицы `employers`, `locations`, `parsing_jobs`; на `jobs` — FK, `first_seen_at` / `last_refreshed_at`, `raw_ref`
+- Upsert резолвит employer/location (get-or-create + кэш на батч), snapshot-поля на `jobs` сохранены
+- Нормализация работодателя: `name_normalized` без Inc/GmbH/…
+- Общие хелперы провайдеров (`app/providers/util.py`): меньше дублей в Arbeitnow/Jobicy
+- Локальные заметки `improvements/` в `.gitignore`
 - Перевели sync на async: общий HTTP-клиент, провайдеры параллельно через `asyncio.gather`
 - Починили запись в БД: дедуп по `id` и upsert батчами (`upsert_chunk_size`)
 - Ввели `NormalizedJob`: единая схема, nullable-поля, `extra`/`warnings`, grade отдельно от tags

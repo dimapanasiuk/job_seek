@@ -3,7 +3,15 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, Float, Text, UniqueConstraint, func
+from sqlalchemy import (
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,10 +34,22 @@ class Job(Base):
     job_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     apply_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    employer_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("employers.id"),
+        nullable=True,
+        index=True,
+    )
     employer_name: Mapped[str | None] = mapped_column(Text, nullable=True)
     employer_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     employer_logo: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    location_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("locations.id"),
+        nullable=True,
+        index=True,
+    )
     location: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     remote_type: Mapped[str] = mapped_column(Text, nullable=False, default="unknown")
     remote_regions: Mapped[list[Any] | None] = mapped_column(JSONB, nullable=True)
@@ -60,6 +80,15 @@ class Job(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    first_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    last_refreshed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    raw_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     warnings: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)
     updated_at: Mapped[datetime] = mapped_column(

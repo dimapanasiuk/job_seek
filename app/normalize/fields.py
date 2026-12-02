@@ -80,12 +80,37 @@ def normalize_remote_type(value: object) -> tuple[RemoteType, str | None]:
     return RemoteType.UNKNOWN, f"unrecognized remote_type: {value}"
 
 
-def normalize_employer_name(value: object) -> str | None:
-    """Trim employer name; deeper Inc/GmbH stripping is a later step."""
+_LEGAL_SUFFIX_RE = re.compile(
+    r",?\s*\b("
+    r"inc|incorporated|llc|ltd|limited|gmbh|ag|corp|corporation|"
+    r"co|plc|sa|bv|oy|ab|s\.?r\.?o\.?|pty"
+    r")\.?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_legal_suffixes(name: str) -> str:
+    normalized = name.lower().strip()
+    while True:
+        stripped = _LEGAL_SUFFIX_RE.sub("", normalized).strip(" ,.")
+        if stripped == normalized:
+            return stripped
+        normalized = stripped
+
+
+def normalize_employer_name(value: object) -> tuple[str | None, str | None]:
+    """Return (display_name, name_normalized). Empty -> (None, None).
+
+    ``name_normalized`` is lowercase with common legal suffixes (Inc, GmbH, …)
+    stripped so variants collapse to one employer row.
+    """
     if value is None:
-        return None
+        return None, None
     text = str(value).strip()
-    return text or None
+    if not text:
+        return None, None
+    key = _strip_legal_suffixes(text)
+    return text, key or text.lower()
 
 
 def normalize_category(_value: object) -> tuple[None, str | None]:

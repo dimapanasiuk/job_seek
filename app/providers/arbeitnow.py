@@ -6,36 +6,20 @@ from typing import Any, cast
 from app.clients import AsyncHttpClient
 from app.normalize import normalize_employer_name, normalize_remote_type
 from app.providers.source import JobSource
+from app.providers.util import (
+    as_str_list,
+    dict_list,
+    jobs_from_page,
+    optional_str,
+    parse_unix_timestamp,
+)
 from app.schemas.normalized_job import JobLocation, NormalizedJob
 
 SOURCE = JobSource.ARBEITNOW
 
 
-def _as_str_list(value: object) -> list[str] | None:
-    if not isinstance(value, list):
-        return None
-    items = [str(item) for item in cast("list[object]", value) if item is not None]
-    return items or None
-
-
-def _published_at(value: object) -> datetime | None:
-    if isinstance(value, (int, float)):
-        return datetime.fromtimestamp(value, tz=UTC)
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=UTC)
-        return value
-    return None
-
-
 def _external_id(raw: dict[str, Any]) -> str | None:
-    slug = raw.get("slug")
-    if slug is not None and str(slug).strip():
-        return str(slug).strip()
-    url = raw.get("url")
-    if url is not None and str(url).strip():
-        return str(url).strip()
-    return None
+    return optional_str(raw.get("slug")) or optional_str(raw.get("url"))
 
 
 def _normalize_job(
@@ -43,8 +27,8 @@ def _normalize_job(
 ) -> NormalizedJob | None:
     """Map an Arbeitnow payload item to NormalizedJob."""
     external_id = _external_id(raw)
-    title = raw.get("title")
-    if external_id is None or title is None or not str(title).strip():
+    title = optional_str(raw.get("title"))
+    if external_id is None or title is None:
         return None
 
     warnings: list[str] = []
@@ -52,41 +36,28 @@ def _normalize_job(
     if remote_warning:
         warnings.append(remote_warning)
 
-    location_raw = raw.get("location")
     location: JobLocation | None = None
-    if location_raw is not None and str(location_raw).strip():
-        location = JobLocation(city=str(location_raw).strip())
+    location_text = optional_str(raw.get("location"))
+    if location_text is not None:
+        location = JobLocation(city=location_text)
         warnings.append("arbeitnow location has no ISO country; stored as city")
 
-    job_url = str(raw["url"]).strip() if raw.get("url") else None
     description = raw.get("description")
-    description_full = str(description) if description is not None else None
-
     return NormalizedJob(
         source=SOURCE,
         external_id=external_id,
-        title=str(title).strip(),
-        job_url=job_url,
-        employer_name=normalize_employer_name(raw.get("company_name")),
+        title=title,
+        job_url=optional_str(raw.get("url")),
+        employer_name=normalize_employer_name(raw.get("company_name"))[0],
         location=location,
         remote_type=remote_type,
-        employment_type=_as_str_list(raw.get("job_types")),
-        tags=_as_str_list(raw.get("tags")),
-        description_full=description_full,
-        published_at=_published_at(raw.get("created_at")),
+        employment_type=as_str_list(raw.get("job_types")),
+        tags=as_str_list(raw.get("tags")),
+        description_full=str(description) if description is not None else None,
+        published_at=parse_unix_timestamp(raw.get("created_at")),
         fetched_at=fetched_at,
         warnings=warnings,
     )
-
-
-def _dict_list(value: object) -> list[dict[str, Any]]:
-    if not isinstance(value, list):
-        return []
-    return [
-        cast("dict[str, Any]", item)
-        for item in cast("list[object]", value)
-        if isinstance(item, dict)
-    ]
 
 
 def _has_next_page(payload: dict[str, Any]) -> bool:
@@ -120,15 +91,16 @@ async def fetch_jobs(
 
     for page in range(1, max_pages + 1):
         payload = await _fetch_page(client, base_url=base_url, page=page)
-
-        page_jobs = _dict_list(payload.get("data"))
+        page_jobs = dict_list(payload.get("data"))
         if not page_jobs:
             break
 
-        for item in page_jobs:
-            normalized = _normalize_job(item, fetched_at=fetched_at)
-            if normalized is not None:
-                jobs.append(normalized)
+        jobs.extend(
+            jobs_from_page(
+                page_jobs,
+                normalize=lambda item: _normalize_job(item, fetched_at=fetched_at),
+            )
+        )
         if not _has_next_page(payload):
             break
 
