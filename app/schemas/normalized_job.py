@@ -27,6 +27,22 @@ class Grade(StrEnum):
     OTHER = "other"
 
 
+class JobCategory(StrEnum):
+    """Canonical job categories used in FetchRequest and NormalizedJob.category."""
+
+    DEV = "dev"
+    ENGINEERING = "engineering"
+    DATA = "data"
+    DESIGN = "design"
+    PRODUCT = "product"
+    MARKETING = "marketing"
+    SALES = "sales"
+    SUPPORT = "support"
+    HR = "hr"
+    FINANCE = "finance"
+    OTHER = "other"
+
+
 class JobLocation(BaseModel):
     """Flat country/region/city; groups like EU can live in region for now."""
 

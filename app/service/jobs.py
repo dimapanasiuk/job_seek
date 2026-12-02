@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from typing import Any
 
 from sqlalchemy.orm import Session
 
@@ -10,7 +9,9 @@ from app import __version__
 from app.clients import AsyncHttpClient
 from app.config import Settings, get_settings
 from app.exceptions import NotFoundError, UpstreamUnavailableError
-from app.providers import JobSource, arbeitnow, jobicy
+from app.providers import list_providers
+from app.providers.collect import collect_normalized
+from app.providers.registry import default_fetch_request
 from app.repositories import jobs as jobs_repo
 from app.schemas.jobs import (
     JobResponse,
@@ -34,38 +35,17 @@ def _http_client(settings: Settings) -> AsyncHttpClient:
     )
 
 
-def _provider_fetches(
-    settings: Settings, client: AsyncHttpClient
-) -> list[tuple[JobSource, Any]]:
-    """Build (source, coroutine) pairs for a sync run."""
-    return [
-        (
-            JobSource.ARBEITNOW,
-            arbeitnow.fetch_jobs(
-                client=client,
-                base_url=settings.arbeitnow_base_url,
-                max_pages=settings.arbeitnow_max_pages,
-            ),
-        ),
-        (
-            JobSource.JOBICY,
-            jobicy.fetch_jobs(
-                client=client,
-                base_url=settings.jobicy_base_url,
-                max_pages=settings.jobicy_max_pages,
-                count=settings.jobicy_count,
-            ),
-        ),
-    ]
-
-
 async def _collect_from_providers(
     settings: Settings,
     client: AsyncHttpClient,
 ) -> tuple[list[NormalizedJob], dict[str, int]]:
-    fetches = _provider_fetches(settings, client)
+    providers = list_providers(client, settings)
+    requests = [
+        (provider, default_fetch_request(provider.name, settings))
+        for provider in providers
+    ]
     results = await asyncio.gather(
-        *(coro for _, coro in fetches),
+        *(collect_normalized(provider, request) for provider, request in requests),
         return_exceptions=True,
     )
 
@@ -73,7 +53,8 @@ async def _collect_from_providers(
     by_source: dict[str, int] = {}
     errors: list[str] = []
 
-    for (source, _), result in zip(fetches, results, strict=True):
+    for (provider, _), result in zip(requests, results, strict=True):
+        source = provider.name
         if isinstance(result, BaseException):
             logger.error("%s sync failed", source, exc_info=result)
             errors.append(source)

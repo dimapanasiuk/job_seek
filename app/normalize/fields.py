@@ -4,7 +4,33 @@ from __future__ import annotations
 
 import re
 
-from app.schemas.normalized_job import Grade, RemoteType
+from app.schemas.normalized_job import Grade, JobCategory, RemoteType
+
+_CATEGORY_ALIASES: dict[str, JobCategory] = {
+    "dev": JobCategory.DEV,
+    "development": JobCategory.DEV,
+    "software": JobCategory.DEV,
+    "engineering": JobCategory.ENGINEERING,
+    "engineer": JobCategory.ENGINEERING,
+    "data": JobCategory.DATA,
+    "data-science": JobCategory.DATA,
+    "data science": JobCategory.DATA,
+    "analytics": JobCategory.DATA,
+    "design": JobCategory.DESIGN,
+    "ux": JobCategory.DESIGN,
+    "ui": JobCategory.DESIGN,
+    "product": JobCategory.PRODUCT,
+    "pm": JobCategory.PRODUCT,
+    "marketing": JobCategory.MARKETING,
+    "sales": JobCategory.SALES,
+    "support": JobCategory.SUPPORT,
+    "customer-support": JobCategory.SUPPORT,
+    "customer success": JobCategory.SUPPORT,
+    "hr": JobCategory.HR,
+    "people": JobCategory.HR,
+    "finance": JobCategory.FINANCE,
+    "other": JobCategory.OTHER,
+}
 
 _GRADE_ALIASES: dict[str, Grade] = {
     "intern": Grade.INTERN,
@@ -113,8 +139,22 @@ def normalize_employer_name(value: object) -> tuple[str | None, str | None]:
     return text, key or text.lower()
 
 
-def normalize_category(_value: object) -> tuple[None, str | None]:
-    """Category taxonomy not defined yet — always None."""
-    if _value is None or _value in ("", []):
+def normalize_category(value: object) -> tuple[JobCategory | None, str | None]:
+    """Map a provider/request category string to JobCategory. Unknown -> (None, warning)."""
+    if value is None or value in ("", []):
         return None, None
-    return None, "category mapping not implemented"
+    if isinstance(value, JobCategory):
+        return value, None
+    text = str(value).strip()
+    if not text:
+        return None, None
+    key = text.lower().replace("_", "-")
+    category = _CATEGORY_ALIASES.get(key)
+    if category is not None:
+        return category, None
+    # Also try first token / slug without spaces
+    slug = key.replace(" ", "-")
+    category = _CATEGORY_ALIASES.get(slug)
+    if category is not None:
+        return category, None
+    return None, f"unrecognized category: {text}"

@@ -4,6 +4,10 @@
 
 ### 2026-12-02
 
+- Шаг 4 контракт провайдера: `FetchRequest` / `RawPage` / `ProviderCapabilities` / `Provider` Protocol (`pages`, `normalize`, `effective_server_filters`), `RetryableError`/`FatalError`, реестр фабрик
+- Провайдеры как классы с ctor-DI; маппинг `since`/`location`/`category` (Jobicy server `geo`/`industry`, Arbeitnow client-side + warning)
+- `JobCategory` + `normalize_category`; sync через реестр и `collect_normalized`
+- Мелочи: `clamp_page_size`, `first_normalized_category`, без `getattr` на filters
 - Шаг 3 RawStore: Protocol + `LocalDiskRawStore`, ключи `{source}/{parsing_job_id}/{page}.json`, `jobs.raw_ref` = `{page_key}#{index}`
 - `raw_store_root` в Settings; `data/raw/` в `.gitignore` (готово к замене на S3 без смены контракта)
 - Шаг 2 БД: таблицы `employers`, `locations`, `parsing_jobs`; на `jobs` — FK, `first_seen_at` / `last_refreshed_at`, `raw_ref`
