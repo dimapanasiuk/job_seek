@@ -4,6 +4,8 @@
 
 ### 2026-12-02
 
+- Шаг 3 RawStore: Protocol + `LocalDiskRawStore`, ключи `{source}/{parsing_job_id}/{page}.json`, `jobs.raw_ref` = `{page_key}#{index}`
+- `raw_store_root` в Settings; `data/raw/` в `.gitignore` (готово к замене на S3 без смены контракта)
 - Шаг 2 БД: таблицы `employers`, `locations`, `parsing_jobs`; на `jobs` — FK, `first_seen_at` / `last_refreshed_at`, `raw_ref`
 - Upsert резолвит employer/location (get-or-create + кэш на батч), snapshot-поля на `jobs` сохранены
 - Нормализация работодателя: `name_normalized` без Inc/GmbH/…

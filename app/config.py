@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     http_max_retries: int = 3
     http_max_concurrency: int = 4
     upsert_chunk_size: int = 100
+    raw_store_root: str = "data/raw"
     database_url: str = "postgresql+psycopg://jobseek:jobseek@localhost:5432/jobseek"
 
 
