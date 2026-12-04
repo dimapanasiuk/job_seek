@@ -88,6 +88,14 @@ class Job(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    last_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
     raw_ref: Mapped[str | None] = mapped_column(Text, nullable=True)
     extra: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     warnings: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list)

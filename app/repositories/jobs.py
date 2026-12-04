@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import ColumnElement, String, cast, func, or_, select
+from sqlalchemy import ColumnElement, String, func, or_, select, update
 from sqlalchemy import cast as sa_cast
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
@@ -62,6 +62,59 @@ def is_fresh(
     return now - refreshed < timedelta(hours=refresh_after_hours)
 
 
+def _execute_rowcount(session: Session, statement: Any) -> int:
+    result = session.execute(statement)
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+def touch_last_seen(
+    session: Session,
+    ids: Sequence[str],
+    *,
+    now: datetime | None = None,
+    commit: bool = True,
+) -> int:
+    """Bump ``last_seen_at`` and reopen (``closed_at=NULL``) for seen job ids."""
+    if not ids:
+        return 0
+    seen_at = now or datetime.now(tz=UTC)
+    unique_ids = list(dict.fromkeys(ids))
+    updated = _execute_rowcount(
+        session,
+        update(Job)
+        .where(Job.id.in_(unique_ids))
+        .values(last_seen_at=seen_at, closed_at=None),
+    )
+    if commit:
+        session.commit()
+    return updated
+
+
+def close_missing(
+    session: Session,
+    *,
+    source: str,
+    seen_before: datetime,
+    now: datetime | None = None,
+    commit: bool = True,
+) -> int:
+    """Close open jobs for ``source`` not seen at/after ``seen_before``."""
+    closed_at = now or datetime.now(tz=UTC)
+    updated = _execute_rowcount(
+        session,
+        update(Job)
+        .where(
+            Job.source == source,
+            Job.closed_at.is_(None),
+            or_(Job.last_seen_at.is_(None), Job.last_seen_at < seen_before),
+        )
+        .values(closed_at=closed_at),
+    )
+    if commit:
+        session.commit()
+    return updated
+
+
 def _row_from_job(
     session: Session,
     job: NormalizedJob,
@@ -108,6 +161,8 @@ def _row_from_job(
     row["location_id"] = location_id
     row["first_seen_at"] = now
     row["last_refreshed_at"] = now
+    row["last_seen_at"] = now
+    row["closed_at"] = None
     row["raw_ref"] = raw_ref
     row["updated_at"] = now
     return row
@@ -150,6 +205,8 @@ _UPSERT_COLUMNS = (
     "source_updated_at",
     "fetched_at",
     "last_refreshed_at",
+    "last_seen_at",
+    "closed_at",
     "raw_ref",
     "extra",
     "warnings",
@@ -237,7 +294,7 @@ def _filter_clauses(params: JobsListParams) -> list[ColumnElement[bool]]:
 
     if params.location is not None:
         pattern = f"%{params.location}%"
-        clauses.append(cast(Job.location, String).ilike(pattern))
+        clauses.append(sa_cast(Job.location, String).ilike(pattern))
 
     if params.remote is not None:
         if params.remote:

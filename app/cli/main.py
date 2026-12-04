@@ -105,6 +105,8 @@ def _print_summary(payload: dict[str, Any]) -> None:
         f"created={payload.get('created', 0)}",
         f"updated={payload.get('updated', 0)}",
         f"skipped_fresh={payload.get('skipped_fresh', 0)}",
+        f"closed={payload.get('closed', 0)}",
+        f"stopped_early={payload.get('stopped_early', False)}",
     ]
     error = payload.get("error")
     if error:
@@ -151,6 +153,8 @@ async def _run_fetch(args: argparse.Namespace) -> dict[str, Any]:
                 "created": job.created,
                 "updated": job.updated,
                 "skipped_fresh": job.skipped_fresh,
+                "closed": 0,
+                "stopped_early": False,
                 "error": job.error,
             }
     finally:
