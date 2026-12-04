@@ -25,13 +25,14 @@ logger = logging.getLogger(__name__)
 
 
 def _http_client(settings: Settings) -> AsyncHttpClient:
+    http = settings.http
     return AsyncHttpClient(
         user_agent=f"{settings.app_name}/{__version__}",
-        timeout_connect=settings.http_timeout_connect,
-        timeout_read=settings.http_timeout_read,
-        timeout_total=settings.http_timeout_total,
-        max_retries=settings.http_max_retries,
-        max_concurrency=settings.http_max_concurrency,
+        timeout_connect=http.timeout_connect,
+        timeout_read=http.timeout_read,
+        timeout_total=http.timeout_total,
+        max_retries=http.max_retries,
+        max_concurrency=http.max_concurrency,
     )
 
 
@@ -85,7 +86,7 @@ async def sync_jobs(session: Session) -> SyncResponse:
     result = jobs_repo.upsert_jobs(
         session,
         fetched,
-        chunk_size=settings.upsert_chunk_size,
+        chunk_size=settings.providers.arbeitnow.write_batch_size,
     )
     return SyncResponse(
         fetched=len(fetched),

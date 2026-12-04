@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SOURCE = JobSource.JOBICY
+BASE_URL = "https://jobicy.com/api/jobs"
 
 # Canonical category -> Jobicy industry slug (server filter).
 _CATEGORY_TO_INDUSTRY: dict[JobCategory, str] = {
@@ -91,7 +92,7 @@ class JobicyProvider:
         self,
         client: AsyncHttpClient,
         *,
-        base_url: str,
+        base_url: str = BASE_URL,
         default_page_size: int = 100,
     ) -> None:
         self._client = client

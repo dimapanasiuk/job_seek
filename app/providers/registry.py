@@ -14,16 +14,25 @@ from app.providers.source import JobSource
 
 ProviderFactory = Callable[[AsyncHttpClient, Settings], Provider]
 
+_PROVIDER_ORDER = (JobSource.ARBEITNOW.value, JobSource.JOBICY.value)
+
+
+def _jobicy_page_size(settings: Settings) -> int:
+    raw = settings.providers.jobicy.page_size
+    return clamp_page_size(100 if raw is None else raw)
+
+
+def _make_arbeitnow(client: AsyncHttpClient, _settings: Settings) -> Provider:
+    return ArbeitnowProvider(client)
+
+
+def _make_jobicy(client: AsyncHttpClient, settings: Settings) -> Provider:
+    return JobicyProvider(client, default_page_size=_jobicy_page_size(settings))
+
+
 PROVIDER_FACTORIES: dict[str, ProviderFactory] = {
-    JobSource.ARBEITNOW.value: lambda client, settings: ArbeitnowProvider(
-        client,
-        base_url=settings.arbeitnow_base_url,
-    ),
-    JobSource.JOBICY.value: lambda client, settings: JobicyProvider(
-        client,
-        base_url=settings.jobicy_base_url,
-        default_page_size=clamp_page_size(settings.jobicy_count),
-    ),
+    JobSource.ARBEITNOW.value: _make_arbeitnow,
+    JobSource.JOBICY.value: _make_jobicy,
 }
 
 
@@ -45,26 +54,23 @@ def list_providers(
     settings: Settings,
 ) -> list[Provider]:
     """Instantiate all registered providers (stable order by JobSource)."""
-    order = [JobSource.ARBEITNOW.value, JobSource.JOBICY.value]
-    providers: list[Provider] = []
-    for name in order:
-        factory = PROVIDER_FACTORIES.get(name)
-        if factory is not None:
-            providers.append(factory(client, settings))
-    # Include any extra registered names not in the preferred order.
-    for name, factory in PROVIDER_FACTORIES.items():
-        if name not in order:
-            providers.append(factory(client, settings))
-    return providers
+    names: list[str] = []
+    for name in (*_PROVIDER_ORDER, *PROVIDER_FACTORIES):
+        if name in PROVIDER_FACTORIES and name not in names:
+            names.append(name)
+    return [get_provider(name, client, settings) for name in names]
 
 
 def default_fetch_request(provider_name: str, settings: Settings) -> FetchRequest:
-    """Build a FetchRequest with page limits from flat Settings (sync default)."""
-    if provider_name == JobSource.ARBEITNOW.value:
-        return FetchRequest(max_pages=settings.arbeitnow_max_pages)
+    """Build a FetchRequest with page limits from nested provider settings."""
+    try:
+        cfg = settings.providers.get(provider_name)
+    except KeyError:
+        return FetchRequest()
+
     if provider_name == JobSource.JOBICY.value:
         return FetchRequest(
-            max_pages=settings.jobicy_max_pages,
-            page_size=clamp_page_size(settings.jobicy_count),
+            max_pages=cfg.max_pages,
+            page_size=_jobicy_page_size(settings),
         )
-    return FetchRequest()
+    return FetchRequest(max_pages=cfg.max_pages)

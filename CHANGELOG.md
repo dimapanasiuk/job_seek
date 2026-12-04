@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### 2026-12-04
+
+- Шаг 6 конфиг: nested `HttpSettings` / `ProviderSettings` / `ProvidersSettings`, env через `__` (`PROVIDERS__JOBICY__MAX_PAGES`)
+- Константы источника (`BASE_URL`) в коде провайдера; ручки (`max_pages`, `page_size`, `write_batch_size`, `refresh_after_hours`, …) через Settings
+- Реестр упрощён: фабрики без URL из env, общий `_jobicy_page_size` / `providers.get`
+
 ### 2026-12-02
 
 - Шаг 4 контракт провайдера: `FetchRequest` / `RawPage` / `ProviderCapabilities` / `Provider` Protocol (`pages`, `normalize`, `effective_server_filters`), `RetryableError`/`FatalError`, реестр фабрик

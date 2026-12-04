@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SOURCE = JobSource.ARBEITNOW
+BASE_URL = "https://www.arbeitnow.com/api/job-board-api"
 
 CAPABILITIES = ProviderCapabilities(
     server_filters=frozenset(),
@@ -44,7 +45,12 @@ CAPABILITIES = ProviderCapabilities(
 class ArbeitnowProvider:
     """Arbeitnow provider: page pagination; all FetchRequest filters are client-side."""
 
-    def __init__(self, client: AsyncHttpClient, *, base_url: str) -> None:
+    def __init__(
+        self,
+        client: AsyncHttpClient,
+        *,
+        base_url: str = BASE_URL,
+    ) -> None:
         self._client = client
         self._base_url = base_url.rstrip("/")
 
