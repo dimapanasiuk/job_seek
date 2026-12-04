@@ -4,6 +4,7 @@
 
 ### 2026-12-04
 
+- Шаг 9 CLI: `python -m app.cli fetch --provider …` без FastAPI; флаги `since` / `location` / `category` / `max-pages`; resume через `--job-id`; печать итога `parsing_jobs` и exit code
 - Шаг 7 runner: `run_parsing_job` — pages → RawStore → skip fresh → batch upsert; cursor и счётчики на `parsing_jobs`
 - `skipped_fresh` / `refresh_after_hours`: повторный sync не перезаписывает свежие вакансии; `SyncResponse` с `created` / `updated` / `skipped_fresh`
 - Sync через runner (последовательно по провайдерам); репозиторий `parsing_jobs`
