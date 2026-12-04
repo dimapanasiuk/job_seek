@@ -1,4 +1,4 @@
-"""Collect NormalizedJob lists from a Provider (adapter until parsing-job runner)."""
+"""Collect NormalizedJob lists from a Provider (helper; sync uses the runner)."""
 
 from __future__ import annotations
 

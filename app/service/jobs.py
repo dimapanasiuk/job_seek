@@ -1,80 +1,72 @@
 """Jobs business logic."""
 
-import asyncio
 import logging
 
 from sqlalchemy.orm import Session
 
-from app import __version__
-from app.clients import AsyncHttpClient
-from app.config import Settings, get_settings
+from app.config import get_settings
 from app.exceptions import NotFoundError, UpstreamUnavailableError
-from app.providers.collect import collect_normalized
-from app.providers.registry import (
-    default_fetch_request,
-    get_provider,
-    list_provider_names,
-)
+from app.providers.errors import FatalError, RetryableError
+from app.providers.registry import default_fetch_request, list_provider_names
 from app.repositories import jobs as jobs_repo
+from app.repositories import parsing_jobs as parsing_jobs_repo
+from app.runner import run_parsing_job
 from app.schemas.jobs import (
     JobResponse,
     JobsListParams,
     JobsListResponse,
     SyncResponse,
 )
-from app.schemas.normalized_job import NormalizedJob
 
 logger = logging.getLogger(__name__)
 
 
-def _http_client_for(settings: Settings, provider_name: str) -> AsyncHttpClient:
-    http = settings.http
-    provider_cfg = settings.providers.get(provider_name)
-    return AsyncHttpClient(
-        user_agent=f"{settings.app_name}/{__version__}",
-        timeout_connect=http.timeout_connect,
-        timeout_read=http.timeout_read,
-        timeout_total=http.timeout_total,
-        max_retries=http.max_retries,
-        max_concurrency=provider_cfg.max_concurrency,
-        rate_limit_per_second=provider_cfg.rate_limit_per_second,
-    )
-
-
-async def _collect_one(
-    settings: Settings,
-    provider_name: str,
-) -> list[NormalizedJob]:
-    async with _http_client_for(settings, provider_name) as client:
-        provider = get_provider(provider_name, client, settings)
-        request = default_fetch_request(provider_name, settings)
-        return await collect_normalized(provider, request)
-
-
-async def _collect_from_providers(
-    settings: Settings,
-) -> tuple[list[NormalizedJob], dict[str, int]]:
+async def sync_jobs(session: Session) -> SyncResponse:
+    """Fetch jobs from all providers via parsing-job runner (sequential)."""
+    settings = get_settings()
     names = list_provider_names()
-    results = await asyncio.gather(
-        *(_collect_one(settings, name) for name in names),
-        return_exceptions=True,
-    )
 
-    fetched: list[NormalizedJob] = []
+    total_fetched = 0
+    total_created = 0
+    total_updated = 0
+    total_skipped = 0
     by_source: dict[str, int] = {}
     errors: list[str] = []
 
-    for name, result in zip(names, results, strict=True):
-        if isinstance(result, BaseException):
-            logger.error("%s sync failed", name, exc_info=result)
+    for name in names:
+        request = default_fetch_request(name, settings)
+        parsing_job = parsing_jobs_repo.create(
+            session,
+            provider=name,
+            params=request.model_dump(mode="json"),
+        )
+        session.commit()
+
+        try:
+            result = await run_parsing_job(
+                session,
+                parsing_job.id,
+                settings=settings,
+            )
+        except (RetryableError, FatalError, Exception):
+            logger.exception("%s sync failed", name)
             errors.append(name)
             by_source[name] = 0
+            # Re-read counters if the runner persisted a partial failure.
+            session.refresh(parsing_job)
+            total_fetched += parsing_job.fetched
+            total_created += parsing_job.created
+            total_updated += parsing_job.updated
+            total_skipped += parsing_job.skipped_fresh
             continue
 
-        by_source[name] = len(result)
-        fetched.extend(result)
+        by_source[name] = int(result["fetched"])
+        total_fetched += int(result["fetched"])
+        total_created += int(result["created"])
+        total_updated += int(result["updated"])
+        total_skipped += int(result["skipped_fresh"])
 
-    if errors and not fetched:
+    if errors and total_fetched == 0 and total_skipped == 0:
         raise UpstreamUnavailableError(
             "Failed to fetch jobs from all providers",
             details={"failed": errors},
@@ -83,23 +75,13 @@ async def _collect_from_providers(
     if errors:
         logger.warning("Partial sync; failed providers: %s", ", ".join(errors))
 
-    return fetched, by_source
-
-
-async def sync_jobs(session: Session) -> SyncResponse:
-    """Fetch jobs from all providers and upsert them into PostgreSQL."""
-    settings = get_settings()
-    fetched, by_source = await _collect_from_providers(settings)
-    # Sync Session must stay on the request thread; HTTP wait was the long part.
-    result = jobs_repo.upsert_jobs(
-        session,
-        fetched,
-        chunk_size=settings.providers.arbeitnow.write_batch_size,
-    )
     return SyncResponse(
-        fetched=len(fetched),
-        stored=int(result["stored"]),
-        updated_at=result.get("updated_at"),
+        fetched=total_fetched,
+        stored=jobs_repo.count_jobs(session),
+        created=total_created,
+        updated=total_updated,
+        skipped_fresh=total_skipped,
+        updated_at=jobs_repo.max_updated_at(session),
         by_source=by_source,
     )
 

@@ -1,6 +1,7 @@
 """PostgreSQL persistence for synced jobs."""
 
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import ColumnElement, String, cast, func, or_, select
@@ -35,6 +36,32 @@ def max_updated_at(session: Session) -> str | None:
     return value.isoformat()
 
 
+def get_last_refreshed_map(
+    session: Session,
+    ids: Sequence[str],
+) -> dict[str, datetime | None]:
+    """Return ``id -> last_refreshed_at`` for the given job ids."""
+    if not ids:
+        return {}
+    stmt = select(Job.id, Job.last_refreshed_at).where(Job.id.in_(ids))
+    return dict(session.execute(stmt).all())
+
+
+def is_fresh(
+    last_refreshed_at: datetime | None,
+    *,
+    now: datetime,
+    refresh_after_hours: int,
+) -> bool:
+    """True when the job was refreshed within ``refresh_after_hours``."""
+    if last_refreshed_at is None:
+        return False
+    refreshed = last_refreshed_at
+    if refreshed.tzinfo is None:
+        refreshed = refreshed.replace(tzinfo=UTC)
+    return now - refreshed < timedelta(hours=refresh_after_hours)
+
+
 def _row_from_job(
     session: Session,
     job: NormalizedJob,
@@ -42,6 +69,7 @@ def _row_from_job(
     now: datetime,
     employer_cache: dict[str, int | None],
     location_cache: dict[tuple[str, str, str], int | None],
+    raw_ref: str | None = None,
 ) -> dict[str, Any] | None:
     if not job.external_id or not job.title:
         return None
@@ -80,7 +108,7 @@ def _row_from_job(
     row["location_id"] = location_id
     row["first_seen_at"] = now
     row["last_refreshed_at"] = now
-    row["raw_ref"] = None
+    row["raw_ref"] = raw_ref
     row["updated_at"] = now
     return row
 
@@ -129,6 +157,13 @@ _UPSERT_COLUMNS = (
 )
 
 
+def _existing_ids(session: Session, ids: Sequence[str]) -> set[str]:
+    if not ids:
+        return set()
+    stmt = select(Job.id).where(Job.id.in_(ids))
+    return set(session.scalars(stmt).all())
+
+
 def _upsert_chunk(session: Session, rows: list[dict[str, Any]]) -> None:
     stmt = insert(Job).values(rows)
     update_cols: dict[str, ColumnElement[Any]] = {
@@ -136,7 +171,6 @@ def _upsert_chunk(session: Session, rows: list[dict[str, Any]]) -> None:
     }
     # first_seen_at is insert-only — never overwrite on conflict.
     session.execute(stmt.on_conflict_do_update(index_elements=["id"], set_=update_cols))
-    session.commit()
 
 
 def upsert_jobs(
@@ -144,9 +178,16 @@ def upsert_jobs(
     incoming: list[NormalizedJob],
     *,
     chunk_size: int = 100,
+    raw_refs: dict[str, str] | None = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
-    """Merge incoming jobs by id in chunks and return sync metadata."""
+    """Merge incoming jobs by id in chunks and return sync metadata.
+
+    Returns ``created`` / ``updated`` counts based on id existence before write.
+    Optional ``raw_refs`` maps job id -> RawStore job_raw_ref.
+    """
     now = datetime.now(tz=UTC)
+    refs = raw_refs or {}
     employer_cache: dict[str, int | None] = {}
     location_cache: dict[tuple[str, str, str], int | None] = {}
     rows = _dedupe_rows_by_id(
@@ -160,18 +201,30 @@ def upsert_jobs(
                     now=now,
                     employer_cache=employer_cache,
                     location_cache=location_cache,
+                    raw_ref=refs.get(job.id),
                 )
             )
             is not None
         ]
     )
     size = max(1, chunk_size)
+    created = 0
+    updated = 0
     for start in range(0, len(rows), size):
-        _upsert_chunk(session, rows[start : start + size])
+        chunk = rows[start : start + size]
+        chunk_ids = [str(row["id"]) for row in chunk]
+        existing = _existing_ids(session, chunk_ids)
+        created += sum(1 for job_id in chunk_ids if job_id not in existing)
+        updated += sum(1 for job_id in chunk_ids if job_id in existing)
+        _upsert_chunk(session, chunk)
+        if commit:
+            session.commit()
 
     return {
         "updated_at": max_updated_at(session) or now.isoformat(),
         "stored": count_jobs(session),
+        "created": created,
+        "updated": updated,
     }
 
 

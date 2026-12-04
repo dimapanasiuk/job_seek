@@ -13,6 +13,9 @@ class SyncResponse(BaseModel):
 
     fetched: int
     stored: int
+    created: int = 0
+    updated: int = 0
+    skipped_fresh: int = 0
     updated_at: str | None
     by_source: dict[str, int] = Field(default_factory=dict)
 
