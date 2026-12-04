@@ -7,6 +7,8 @@
 - Шаг 6 конфиг: nested `HttpSettings` / `ProviderSettings` / `ProvidersSettings`, env через `__` (`PROVIDERS__JOBICY__MAX_PAGES`)
 - Константы источника (`BASE_URL`) в коде провайдера; ручки (`max_pages`, `page_size`, `write_batch_size`, `refresh_after_hours`, …) через Settings
 - Реестр упрощён: фабрики без URL из env, общий `_jobicy_page_size` / `providers.get`
+- HTTP rate limit: `rate_limit_per_second` в `AsyncHttpClient` (интервал между стартами запросов)
+- Per-provider HTTP-клиент: `max_concurrency` и `rate_limit` из `providers.*`; timeouts/retries остаются в `http`
 
 ### 2026-12-02
 

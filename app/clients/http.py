@@ -30,6 +30,7 @@ class AsyncHttpClient:
         timeout_total: float,
         max_retries: int = 3,
         max_concurrency: int = 4,
+        rate_limit_per_second: float | None = None,
         backoff_base: float = 0.5,
         backoff_cap: float = 30.0,
     ) -> None:
@@ -37,6 +38,12 @@ class AsyncHttpClient:
         self._backoff_base = backoff_base
         self._backoff_cap = backoff_cap
         self._semaphore = asyncio.Semaphore(max(1, max_concurrency))
+        if rate_limit_per_second is not None and rate_limit_per_second > 0:
+            self._min_interval: float | None = 1.0 / rate_limit_per_second
+        else:
+            self._min_interval = None
+        self._rate_lock = asyncio.Lock()
+        self._next_allowed_at = 0.0
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(
                 timeout_total,
@@ -75,6 +82,7 @@ class AsyncHttpClient:
         for attempt in range(attempts):
             started = time.perf_counter()
             try:
+                await self._acquire_rate_slot()
                 async with self._semaphore:
                     response = await self._client.get(url, params=params)
             except httpx.TransportError as exc:
@@ -126,6 +134,18 @@ class AsyncHttpClient:
 
         assert last_error is not None
         raise last_error
+
+    async def _acquire_rate_slot(self) -> None:
+        """Wait so request starts are spaced by ``1 / rate_limit_per_second``."""
+        if self._min_interval is None:
+            return
+        async with self._rate_lock:
+            now = time.monotonic()
+            wait = self._next_allowed_at - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+                now = time.monotonic()
+            self._next_allowed_at = now + self._min_interval
 
     async def _sleep_backoff(
         self,

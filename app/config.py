@@ -10,13 +10,12 @@ from app import __version__
 
 
 class HttpSettings(BaseModel):
-    """Shared HTTP client knobs (one client per sync for now)."""
+    """Shared HTTP knobs (timeouts/retries). Concurrency and rate limit are per provider."""
 
     timeout_connect: float = 5.0
     timeout_read: float = 30.0
     timeout_total: float = 35.0
     max_retries: int = 3
-    max_concurrency: int = 4
 
 
 class ProviderSettings(BaseModel):

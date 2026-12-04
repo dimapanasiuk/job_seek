@@ -9,9 +9,12 @@ from app import __version__
 from app.clients import AsyncHttpClient
 from app.config import Settings, get_settings
 from app.exceptions import NotFoundError, UpstreamUnavailableError
-from app.providers import list_providers
 from app.providers.collect import collect_normalized
-from app.providers.registry import default_fetch_request
+from app.providers.registry import (
+    default_fetch_request,
+    get_provider,
+    list_provider_names,
+)
 from app.repositories import jobs as jobs_repo
 from app.schemas.jobs import (
     JobResponse,
@@ -24,29 +27,36 @@ from app.schemas.normalized_job import NormalizedJob
 logger = logging.getLogger(__name__)
 
 
-def _http_client(settings: Settings) -> AsyncHttpClient:
+def _http_client_for(settings: Settings, provider_name: str) -> AsyncHttpClient:
     http = settings.http
+    provider_cfg = settings.providers.get(provider_name)
     return AsyncHttpClient(
         user_agent=f"{settings.app_name}/{__version__}",
         timeout_connect=http.timeout_connect,
         timeout_read=http.timeout_read,
         timeout_total=http.timeout_total,
         max_retries=http.max_retries,
-        max_concurrency=http.max_concurrency,
+        max_concurrency=provider_cfg.max_concurrency,
+        rate_limit_per_second=provider_cfg.rate_limit_per_second,
     )
+
+
+async def _collect_one(
+    settings: Settings,
+    provider_name: str,
+) -> list[NormalizedJob]:
+    async with _http_client_for(settings, provider_name) as client:
+        provider = get_provider(provider_name, client, settings)
+        request = default_fetch_request(provider_name, settings)
+        return await collect_normalized(provider, request)
 
 
 async def _collect_from_providers(
     settings: Settings,
-    client: AsyncHttpClient,
 ) -> tuple[list[NormalizedJob], dict[str, int]]:
-    providers = list_providers(client, settings)
-    requests = [
-        (provider, default_fetch_request(provider.name, settings))
-        for provider in providers
-    ]
+    names = list_provider_names()
     results = await asyncio.gather(
-        *(collect_normalized(provider, request) for provider, request in requests),
+        *(_collect_one(settings, name) for name in names),
         return_exceptions=True,
     )
 
@@ -54,15 +64,14 @@ async def _collect_from_providers(
     by_source: dict[str, int] = {}
     errors: list[str] = []
 
-    for (provider, _), result in zip(requests, results, strict=True):
-        source = provider.name
+    for name, result in zip(names, results, strict=True):
         if isinstance(result, BaseException):
-            logger.error("%s sync failed", source, exc_info=result)
-            errors.append(source)
-            by_source[source] = 0
+            logger.error("%s sync failed", name, exc_info=result)
+            errors.append(name)
+            by_source[name] = 0
             continue
 
-        by_source[source] = len(result)
+        by_source[name] = len(result)
         fetched.extend(result)
 
     if errors and not fetched:
@@ -80,8 +89,7 @@ async def _collect_from_providers(
 async def sync_jobs(session: Session) -> SyncResponse:
     """Fetch jobs from all providers and upsert them into PostgreSQL."""
     settings = get_settings()
-    async with _http_client(settings) as client:
-        fetched, by_source = await _collect_from_providers(settings, client)
+    fetched, by_source = await _collect_from_providers(settings)
     # Sync Session must stay on the request thread; HTTP wait was the long part.
     result = jobs_repo.upsert_jobs(
         session,

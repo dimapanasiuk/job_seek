@@ -49,16 +49,21 @@ def get_provider(
     return factory(client, settings)
 
 
+def list_provider_names() -> list[str]:
+    """Registered provider names in stable JobSource order."""
+    names: list[str] = []
+    for name in (*_PROVIDER_ORDER, *PROVIDER_FACTORIES):
+        if name in PROVIDER_FACTORIES and name not in names:
+            names.append(name)
+    return names
+
+
 def list_providers(
     client: AsyncHttpClient,
     settings: Settings,
 ) -> list[Provider]:
     """Instantiate all registered providers (stable order by JobSource)."""
-    names: list[str] = []
-    for name in (*_PROVIDER_ORDER, *PROVIDER_FACTORIES):
-        if name in PROVIDER_FACTORIES and name not in names:
-            names.append(name)
-    return [get_provider(name, client, settings) for name in names]
+    return [get_provider(name, client, settings) for name in list_provider_names()]
 
 
 def default_fetch_request(provider_name: str, settings: Settings) -> FetchRequest:
