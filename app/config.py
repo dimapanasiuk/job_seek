@@ -3,10 +3,46 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
+
+
+class HttpSettings(BaseModel):
+    """Shared HTTP knobs (timeouts/retries). Concurrency and rate limit are per provider."""
+
+    timeout_connect: float = 5.0
+    timeout_read: float = 30.0
+    timeout_total: float = 35.0
+    max_retries: int = 3
+
+
+class ProviderSettings(BaseModel):
+    """Per-provider operational knobs (override via env)."""
+
+    max_pages: int = 5
+    page_size: int | None = None
+    write_batch_size: int = 100
+    refresh_after_hours: int = 24
+    rate_limit_per_second: float | None = None
+    max_concurrency: int = 4
+
+
+class ProvidersSettings(BaseModel):
+    """Runtime settings keyed by provider name."""
+
+    arbeitnow: ProviderSettings = Field(default_factory=ProviderSettings)
+    jobicy: ProviderSettings = Field(
+        default_factory=lambda: ProviderSettings(page_size=100),
+    )
+
+    def get(self, name: str) -> ProviderSettings:
+        """Return settings for a registered provider name."""
+        try:
+            return getattr(self, name)
+        except AttributeError as exc:
+            raise KeyError(name) from exc
 
 
 class Settings(BaseSettings):
@@ -15,6 +51,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        env_nested_delimiter="__",
         extra="ignore",
     )
 
@@ -25,11 +62,9 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_v1_prefix: str = "/api/v1"
     cors_origins: list[str] = Field(default_factory=list)
-    arbeitnow_base_url: str = "https://www.arbeitnow.com/api/job-board-api"
-    arbeitnow_max_pages: int = 5
-    jobicy_base_url: str = "https://jobicy.com/api/jobs"
-    jobicy_max_pages: int = 5
-    jobicy_count: int = 200
+    http: HttpSettings = Field(default_factory=HttpSettings)
+    providers: ProvidersSettings = Field(default_factory=ProvidersSettings)
+    raw_store_root: str = "data/raw"
     database_url: str = "postgresql+psycopg://jobseek:jobseek@localhost:5432/jobseek"
 
 

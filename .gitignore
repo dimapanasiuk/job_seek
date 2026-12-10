@@ -22,3 +22,9 @@ wheels/
 .DS_Store
 .idea/
 .vscode/
+
+# Local notes
+improvements/
+
+# Raw provider payloads (LocalDiskRawStore)
+data/raw/

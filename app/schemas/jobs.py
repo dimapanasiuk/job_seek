@@ -2,22 +2,10 @@
 
 from pydantic import BaseModel, Field
 
+from app.schemas.normalized_job import NormalizedJob
 
-class JobOut(BaseModel):
-    """Canonical job shape shared by API, providers, and persistence."""
-
-    id: str
-    source: str
-    title: str
-    company_name: str
-    location: str
-    remote: bool
-    url: str
-    description: str
-    tags: list[str]
-    job_types: list[str]
-    created_at: str | None
-    fetched_at: str | None
+# Public API job shape is the homework NormalizedJob contract.
+JobOut = NormalizedJob
 
 
 class SyncResponse(BaseModel):
@@ -25,6 +13,9 @@ class SyncResponse(BaseModel):
 
     fetched: int
     stored: int
+    created: int = 0
+    updated: int = 0
+    skipped_fresh: int = 0
     updated_at: str | None
     by_source: dict[str, int] = Field(default_factory=dict)
 
@@ -42,7 +33,7 @@ class JobsListParams(BaseModel):
     q: str | None = Field(
         default=None,
         min_length=1,
-        description="Search in title and company name (case-insensitive).",
+        description="Search in title and employer name (case-insensitive).",
     )
     location: str | None = Field(
         default=None,
@@ -51,7 +42,7 @@ class JobsListParams(BaseModel):
     )
     remote: bool | None = Field(
         default=None,
-        description="If set, only remote or only on-site jobs.",
+        description="If true, remote_type=remote; if false, remote_type=onsite.",
     )
     tag: str | None = Field(
         default=None,
@@ -69,10 +60,10 @@ class JobsListResponse(BaseModel):
     total: int
     has_more: bool
     count: int
-    jobs: list[JobOut]
+    jobs: list[NormalizedJob]
 
 
 class JobResponse(BaseModel):
     """Single job payload."""
 
-    job: JobOut
+    job: NormalizedJob

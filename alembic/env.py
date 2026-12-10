@@ -7,7 +7,7 @@ from sqlalchemy import engine_from_config, pool
 
 from app.config import get_settings
 from app.db.base import Base
-from app.models import Job  # noqa: F401 — register models with metadata
+from app.models import Employer, Job, Location, ParsingJob  # noqa: F401
 
 config = context.config
 
